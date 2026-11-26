@@ -340,6 +340,10 @@ class Connection(object):
                 self.server_pool = None
                 self.server = server
 
+            # Keep the effective TLS configuration on the connection: a default
+            # configuration must never be attached to the shared Server object.
+            self.tls = self.server.tls
+
             if channel_binding == TLS_CHANNEL_BINDING and not (self.authentication == NTLM and self.server.ssl):
                 self.last_error = '"channel_binding" option only available for NTLM authentication over LDAPS'
                 if log_enabled(ERROR):
@@ -446,7 +450,7 @@ class Connection(object):
             'unbound' if not self.bound else ('deferred bind' if self._deferred_bind else 'bound'),
             'closed' if self.closed else ('deferred open' if self._deferred_open else 'open'),
             _format_socket_endpoints(self.socket),
-            'tls not started' if not self.tls_started else('deferred start_tls' if self._deferred_start_tls else 'tls started'),
+            'deferred start_tls' if self._deferred_start_tls else ('tls started' if self.tls_started else 'tls not started'),
             'listening' if self.listening else 'not listening',
             self.strategy.__class__.__name__ if hasattr(self, 'strategy') else 'No strategy',
             'internal decoder' if self.fast_decoder else 'pyasn1 decoder'
@@ -1332,25 +1336,37 @@ class Connection(object):
             return_value = False
             self.result = None
 
-            if not self.server.tls:
-                self.server.tls = Tls()
+            if not self.tls:
+                self.tls = self.server.tls if self.server.tls else Tls()
 
-            if self.lazy and not self._executing_deferred:
+            if self.lazy and not self._executing_deferred and not self.tls_started:
                 self._deferred_start_tls = True
-                self.tls_started = True
                 return_value = True
                 if log_enabled(BASIC):
                     log(BASIC, 'deferring START TLS for <%s>', self)
             else:
+                deferred_start_tls = self._deferred_start_tls
+                was_tls_started = self.tls_started
                 self._deferred_start_tls = False
-                if self.closed:
-                    self.open()
-                if self.server.tls.start_tls(self) and self.strategy.sync:  # for asynchronous connections _start_tls is run by the strategy
-                    if read_server_info:
+                try:
+                    if self.closed:
+                        self.open()
+                    tls_started = self.tls.start_tls(self)  # for asynchronous connections _start_tls is run by the strategy
+                except Exception:
+                    if not was_tls_started:
+                        self.tls_started = False
+                    self._deferred_start_tls = deferred_start_tls
+                    raise
+                if tls_started:
+                    if self.strategy.sync and read_server_info:
                         self.refresh_server_info()  # refresh server info as per RFC4515 (3.1.5)
                     return_value = True
-                elif not self.strategy.sync:
-                    return_value = True
+                else:
+                    # A failed handshake must not leave the connection looking
+                    # encrypted, nor leave a deferred request half-fulfilled.
+                    if not was_tls_started:
+                        self.tls_started = False
+                    self._deferred_start_tls = deferred_start_tls
 
             if log_enabled(BASIC):
                 log(BASIC, 'done START TLS operation, result <%s>', return_value)
@@ -1416,7 +1432,7 @@ class Connection(object):
                         except ImportError:
                             raise LDAPPackageUnavailableError('package cryptography missing')
 
-                        peer_certificate = x509.load_der_x509_certificate(self.server.tls.peer_certificate, default_backend())
+                        peer_certificate = x509.load_der_x509_certificate(self.tls.peer_certificate, default_backend())
                         peer_certificate_hash_algorithm = peer_certificate.signature_hash_algorithm
 
                         # RFC 5929 section 4.1 hashes list
@@ -1427,7 +1443,7 @@ class Connection(object):
                             digest = hashes.Hash(hashes.SHA256(), default_backend())
                         else:
                             digest = hashes.Hash(peer_certificate_hash_algorithm, default_backend())
-                        digest.update(self.server.tls.peer_certificate)
+                        digest.update(self.tls.peer_certificate)
                         peer_certificate_digest = digest.finalize()
 
                         # Then we build the cb struct according to https://datatracker.ietf.org/doc/html/rfc2744#section-3.11

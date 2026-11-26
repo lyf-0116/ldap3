@@ -282,7 +282,7 @@ class BaseStrategy(object):
 
         if use_ssl:
             try:
-                self.connection.server.tls.wrap_socket(self.connection, do_handshake=True)
+                self.connection.tls.wrap_socket(self.connection, do_handshake=True)
                 if self.connection.usage:
                     self.connection._usage.wrapped_sockets += 1
             except Exception as e:
@@ -778,11 +778,11 @@ class BaseStrategy(object):
                                          connect_timeout=self.connection.server.connect_timeout,
                                          mode=self.connection.server.mode,
                                          allowed_referral_hosts=self.connection.server.allowed_referral_hosts,
-                                         tls=Tls(local_private_key_file=self.connection.server.tls.private_key_file,
-                                                 local_certificate_file=self.connection.server.tls.certificate_file,
-                                                 validate=self.connection.server.tls.validate,
-                                                 version=self.connection.server.tls.version,
-                                                 ca_certs_file=self.connection.server.tls.ca_certs_file) if
+                                         tls=Tls(local_private_key_file=self.connection.tls.private_key_file,
+                                                 local_certificate_file=self.connection.tls.certificate_file,
+                                                 validate=self.connection.tls.validate,
+                                                 version=self.connection.tls.version,
+                                                 ca_certs_file=self.connection.tls.ca_certs_file) if
                                          selected_referral['ssl'] else None)
 
                 from ..core.connection import Connection

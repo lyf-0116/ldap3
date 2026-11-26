@@ -145,8 +145,8 @@ class AsyncStrategy(BaseStrategy):
                         log(EXTENDED, 'ldap message received via <%s>:%s', self.connection, format_ldap_message(ldap_resp, '<<'))
                     if dict_response['type'] == 'extendedResp' and (dict_response['responseName'] == '1.3.6.1.4.1.1466.20037' or hasattr(self.connection, '_awaiting_for_async_start_tls')):
                         if dict_response['result'] == 0:  # StartTls in progress
-                            if self.connection.server.tls:
-                                self.connection.server.tls._start_tls(self.connection)
+                            if self.connection.tls:
+                                self.connection.tls._start_tls(self.connection)
                             else:
                                 self.connection.last_error = 'no Tls object defined in Server'
                                 if log_enabled(ERROR):
