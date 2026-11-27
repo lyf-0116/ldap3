@@ -11,13 +11,15 @@ The Server object specifies the DSA (Directory Server Agent) LDAP server that wi
 
 * use_ssl: specifies if the connection is on a secure port (defaults to False). When True the secure port is usually set to 636.
 
-* allowed_referral_hosts: specifies which servers are considered reliable as referrals (defaults to None)
+* allowed_referral_hosts: specifies which servers are considered reliable as referrals (defaults to an empty list, so referrals are not followed until trusted hosts are explicitly configured; a warning is logged when a referral cannot be followed)
 
     * Format is a list of tuples; [(server, allow_auth), (server, allow_auth), ...]
 
     * server is an IP address or DNS name. Specify an asterisk (*) to accept any server.
 
-    * allow_auth is a boolean to indicate if authentication to that server is allowed; if False only anonymous bind will be used.
+    * allow_auth is a boolean to indicate if authentication to that server is allowed; if False only anonymous bind will be used. Credentials are sent only to hosts with this flag set to True, every other referral is followed anonymously.
+
+    * A referral is never allowed to downgrade the transport security of the original connection. A connection established over TLS (a secure ldaps port or one upgraded with StartTLS) only follows an ldaps referral or a cleartext referral that is upgraded with StartTLS before the bind, so credentials are never transmitted on a weaker channel.
 
 * get_info: specifies if the server schema and server specific info must be read (defaults to SCHEMA). Possible values are:
 

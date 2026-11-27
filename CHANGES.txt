@@ -1,3 +1,8 @@
+# 2.10.2rc5 . unreleased
+    - security fix in referral handling: allowed_referral_hosts now defaults to an empty list, so referrals are not followed until trusted hosts are explicitly configured (a warning is logged when a referral cannot be followed)
+    - credentials are sent to a referral host only when it is explicitly marked as allowed for authentication; all other referrals are followed with an anonymous bind
+    - referrals can no longer downgrade transport security: a TLS protected connection (ldaps port or StartTLS) only follows an ldaps referral or a cleartext referral upgraded with StartTLS before the bind; the security level is computed on the effective transport, not on the port
+
 # 2.10.2rc4 . 2026.04.18
     - fixed IndexError in auto_range search when response has no ranged attributes
     - fixed TypeError in format_ad_timedelta with malformed AD timestamps

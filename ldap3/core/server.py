@@ -54,9 +54,11 @@ class Server(object):
     """
     LDAP Server definition class
 
-    Allowed_referral_hosts can be None (default), or a list of tuples of
-    allowed servers ip address or names to contact while redirecting
-    search to referrals.
+    Allowed_referral_hosts defaults to an empty list, so referrals are not
+    followed until trusted servers are explicitly listed. It can also be a
+    list of tuples of allowed servers ip address or names to contact while
+    redirecting search to referrals. When a referral cannot be followed a
+    warning is logged.
 
     The second element of the tuple is a boolean to indicate if
     authentication to that server is allowed; if False only anonymous
@@ -65,6 +67,11 @@ class Server(object):
     Per RFC 4516. Use [('*', False)] to allow any host with anonymous
     bind, use [('*', True)] to allow any host with same authentication of
     Server.
+
+    Referrals cannot downgrade the transport security of the original
+    connection: a TLS protected connection (ldaps or StartTLS) only follows
+    an ldaps referral or a cleartext referral upgraded with StartTLS before
+    the bind.
     """
 
     _message_counter = 0
@@ -155,8 +162,8 @@ class Server(object):
                 raise LDAPInvalidPortError(port_err)
             self.port = port
 
-        if allowed_referral_hosts is None:  # defaults to any server with authentication
-            allowed_referral_hosts = [('*', True)]
+        if allowed_referral_hosts is None:  # defaults to no referral host, referrals are not followed unless explicitly allowed
+            allowed_referral_hosts = []
 
         if isinstance(allowed_referral_hosts, SEQUENCE_TYPES):
             self.allowed_referral_hosts = []

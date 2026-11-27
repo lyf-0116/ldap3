@@ -24,6 +24,7 @@
 # If not, see <http://www.gnu.org/licenses/>.
 
 import socket, base64
+import warnings
 try:  # try to discover if unix sockets are available for LDAP over IPC (ldapi:// scheme)
     # noinspection PyUnresolvedReferences
     from socket import AF_UNIX
@@ -34,7 +35,7 @@ from struct import pack
 from platform import system
 from random import choice
 
-from .. import SYNC, ANONYMOUS, get_config_parameter, BASE, ALL_ATTRIBUTES, ALL_OPERATIONAL_ATTRIBUTES, NO_ATTRIBUTES, DIGEST_MD5, ENCRYPT, NTLM, GSSAPI
+from .. import SYNC, ANONYMOUS, get_config_parameter, BASE, ALL_ATTRIBUTES, ALL_OPERATIONAL_ATTRIBUTES, NO_ATTRIBUTES, DIGEST_MD5, ENCRYPT, NTLM, GSSAPI, NONE
 from ..core.results import DO_NOT_RAISE_EXCEPTIONS, RESULT_REFERRAL
 from ..core.exceptions import LDAPOperationResult, LDAPSASLBindInProgressError, LDAPSocketOpenError, LDAPSessionTerminatedByServerError,\
     LDAPUnknownResponseError, LDAPUnknownRequestError, LDAPReferralError, communication_exception_factory, LDAPStartTLSError, \
@@ -684,17 +685,64 @@ class BaseStrategy(object):
 
     def valid_referral_list(self, referrals):
         referral_list = []
+        allowed_hosts = self.connection.server.allowed_referral_hosts
+        if not allowed_hosts:
+            warnings.warn('received an LDAP referral but allowed_referral_hosts is empty for %s, so the referral '
+                          'is not followed; explicitly configure trusted referral hosts on the Server to enable '
+                          'cross-domain referrals' % self.connection,
+                          stacklevel=2)
+            if log_enabled(ERROR):
+                log(ERROR, 'referral received but no host is listed in allowed_referral_hosts for <%s>, not following referral - '
+                           'explicitly configure allowed_referral_hosts on the Server to follow cross-domain referrals', self.connection)
+            return referral_list
+        origin_security = self._origin_transport_security()
         for referral in referrals:
             candidate_referral = parse_uri(referral)
             if candidate_referral:
-                for ref_host in self.connection.server.allowed_referral_hosts:
+                requires_start_tls = origin_security and not candidate_referral['ssl']
+                if not self._referral_meets_security(origin_security, candidate_referral['ssl'], requires_start_tls):
+                    if log_enabled(ERROR):
+                        log(ERROR, 'referral to <%s> rejected for <%s>: target transport security is weaker than the '
+                                   'original connection, downgrade is not allowed', referral, self.connection)
+                    continue
+                for ref_host in allowed_hosts:
                     if ref_host[0] == candidate_referral['host'] or ref_host[0] == '*':
                         if candidate_referral['host'] not in self._referrals:
                             candidate_referral['anonymousBindOnly'] = not ref_host[1]
+                            candidate_referral['requiresStartTls'] = requires_start_tls
                             referral_list.append(candidate_referral)
                             break
+                        else:
+                            break
+                else:
+                    if log_enabled(ERROR):
+                        log(ERROR, 'referral host <%s> is not in allowed_referral_hosts for <%s>, not following referral',
+                           candidate_referral['host'], self.connection)
 
         return referral_list
+
+    def _origin_transport_security(self):
+        """Return the transport layer security actually in use on the original connection.
+
+        A connection on a secure port (ldaps) and a connection upgraded with StartTLS are
+        both TLS protected, so both report True. The cleartext port without StartTLS reports
+        False. The evaluation looks at the effective transport, not at the port number.
+        """
+        if getattr(self.connection, 'tls_started', False):
+            return True
+        return bool(self.connection.server.ssl)
+
+    def _referral_meets_security(self, origin_security, target_ssl, requires_start_tls):
+        """Check that following the referral does not downgrade the transport layer.
+
+        A cleartext original connection may follow any referral. A TLS protected original
+        connection (ldaps port or StartTLS) may only follow an ldaps referral or a
+        cleartext referral that is upgraded with StartTLS before the bind, so credentials
+        are never sent on a channel weaker than the original one.
+        """
+        if not origin_security:
+            return True
+        return target_ssl or requires_start_tls
 
     def do_next_range_search(self, request, response, attr_name):
         done = False
@@ -761,29 +809,36 @@ class BaseStrategy(object):
         cachekey = None
         valid_referral_list = self.valid_referral_list(referrals)
         if valid_referral_list:
+            origin_security = self._origin_transport_security()
+            # prefer a target using the same protection mode (ldaps vs start_tls) as the original connection
             preferred_referral_list = [referral for referral in valid_referral_list if
                                        referral['ssl'] == self.connection.server.ssl]
             selected_referral = choice(preferred_referral_list) if preferred_referral_list else choice(
                 valid_referral_list)
 
-            cachekey = (selected_referral['host'], selected_referral['port'] or self.connection.server.port, selected_referral['ssl'])
+            target_ssl = selected_referral['ssl'] or selected_referral.get('requiresStartTls', False)
+            cachekey = (selected_referral['host'], selected_referral['port'] or self.connection.server.port, target_ssl)
             if self.connection.use_referral_cache and cachekey in self.referral_cache:
                 referral_connection = self.referral_cache[cachekey]
             else:
+                origin_tls = self.connection.server.tls
+                if selected_referral['ssl'] and origin_tls is not None:
+                    referral_tls = Tls(local_private_key_file=origin_tls.private_key_file,
+                                       local_certificate_file=origin_tls.certificate_file,
+                                       validate=origin_tls.validate,
+                                       version=origin_tls.version,
+                                       ca_certs_file=origin_tls.ca_certs_file)
+                else:
+                    referral_tls = None
                 referral_server = Server(host=selected_referral['host'],
                                          port=selected_referral['port'] or self.connection.server.port,
                                          use_ssl=selected_referral['ssl'],
-                                         get_info=self.connection.server.get_info,
+                                         get_info=NONE,
                                          formatter=self.connection.server.custom_formatter,
                                          connect_timeout=self.connection.server.connect_timeout,
                                          mode=self.connection.server.mode,
                                          allowed_referral_hosts=self.connection.server.allowed_referral_hosts,
-                                         tls=Tls(local_private_key_file=self.connection.server.tls.private_key_file,
-                                                 local_certificate_file=self.connection.server.tls.certificate_file,
-                                                 validate=self.connection.server.tls.validate,
-                                                 version=self.connection.server.tls.version,
-                                                 ca_certs_file=self.connection.server.tls.ca_certs_file) if
-                                         selected_referral['ssl'] else None)
+                                         tls=referral_tls)
 
                 from ..core.connection import Connection
 
@@ -807,7 +862,9 @@ class BaseStrategy(object):
 
                 referral_connection.open()
                 referral_connection.strategy._referrals = self._referrals
-                if self.connection.tls_started and not referral_server.ssl:  # if the original server was in start_tls mode and the referral server is not in ssl then start_tls on the referral connection
+                # if the original connection was TLS protected (secure port or StartTLS) and the referral server is
+                # not on a secure port, upgrade it with StartTLS so credentials are never sent on a weaker channel
+                if origin_security and not referral_server.ssl:
                     if not referral_connection.start_tls():
                         error = 'start_tls in referral not successful' + (' - ' + referral_connection.last_error if referral_connection.last_error else '')
                         if log_enabled(ERROR):
