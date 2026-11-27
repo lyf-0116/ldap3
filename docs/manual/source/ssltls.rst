@@ -64,7 +64,8 @@ ssl wrapped socket mechanism.
 SASL
 ----
 
-Three SASL mechanisms are currently implemented in the ldap3 library: EXTERNAL, DIGEST-MD5 and GSSAPI (Kerberos, via the gssapi package). Even if DIGEST-MD5 is **deprecated** and moved to historic (RFC6331, July 2011)
+The SASL mechanisms currently implemented in the ldap3 library are EXTERNAL, DIGEST-MD5, GSSAPI (Kerberos, via the gssapi package), PLAIN,
+SCRAM-SHA-256 and SCRAM-SHA-256-PLUS. Even if DIGEST-MD5 is **deprecated** and moved to historic (RFC6331, July 2011)
 because it is **insecure and unsuitable for use in protocols** (as stated by the RFC) I've developed the authentication phase of the protocol because it is still used in LDAP servers.
 
 External
@@ -113,6 +114,20 @@ LDAP encryption is a way to prevent eavesdropping, it is especially useful to se
 
 
 **Using DIGEST-MD5 without LDAP signing is deprecated and should not be used.**
+
+SCRAM
+^^^^^
+
+SCRAM-SHA-256 and SCRAM-SHA-256-PLUS are supported as per RFC 5802 and RFC 7677::
+
+    from ldap3 import Server, Connection, SASL, SCRAM_SHA_256, TLS_CHANNEL_BINDING
+
+    c = Connection(server, authentication=SASL, sasl_mechanism=SCRAM_SHA_256,
+                   sasl_credentials=('username', 'password'),
+                   channel_binding=TLS_CHANNEL_BINDING)
+
+The ``gs2`` header uses the ``tls-server-end-point`` channel binding when TLS is active. Channel binding without a
+TLS connection is rejected, and the SCRAM-SHA-256-PLUS mechanism always requires TLS.
 
 Using certificate authentication with Microsoft Active Directory
 ================================================================

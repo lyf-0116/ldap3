@@ -32,7 +32,7 @@ from .. import ANONYMOUS, SIMPLE, SASL, MODIFY_ADD, MODIFY_DELETE, MODIFY_REPLAC
     SUBTREE, ASYNC, SYNC, NO_ATTRIBUTES, ALL_ATTRIBUTES, ALL_OPERATIONAL_ATTRIBUTES, MODIFY_INCREMENT, LDIF, ASYNC_STREAM, \
     RESTARTABLE, ROUND_ROBIN, REUSABLE, AUTO_BIND_DEFAULT, AUTO_BIND_NONE, AUTO_BIND_TLS_BEFORE_BIND, SAFE_SYNC, SAFE_RESTARTABLE, \
     AUTO_BIND_TLS_AFTER_BIND, AUTO_BIND_NO_TLS, STRING_TYPES, SEQUENCE_TYPES, MOCK_SYNC, MOCK_ASYNC, NTLM, EXTERNAL,\
-    DIGEST_MD5, GSSAPI, PLAIN, DSA, SCHEMA, ALL, TLS_CHANNEL_BINDING, ENCRYPT
+    DIGEST_MD5, GSSAPI, PLAIN, SCRAM_SHA_256, SCRAM_SHA_256_PLUS, DSA, SCHEMA, ALL, TLS_CHANNEL_BINDING, ENCRYPT
 from .results import RESULT_SUCCESS, RESULT_COMPARE_TRUE, RESULT_COMPARE_FALSE
 from ..extend import ExtendedOperationsRoot
 from .pooling import ServerPool
@@ -50,6 +50,7 @@ from ..protocol.rfc2849 import operation_to_ldif, add_ldif_header
 from ..protocol.sasl.digestMd5 import sasl_digest_md5
 from ..protocol.sasl.external import sasl_external
 from ..protocol.sasl.plain import sasl_plain
+from ..protocol.sasl.scram import sasl_scram_sha256, sasl_scram_sha256_plus
 from ..strategy.sync import SyncStrategy
 from ..strategy.safeSync import SafeSyncStrategy
 from ..strategy.safeRestartable import SafeRestartableStrategy
@@ -78,7 +79,9 @@ from ..utils.port_validators import check_port_and_port_list
 SASL_AVAILABLE_MECHANISMS = [EXTERNAL,
                              DIGEST_MD5,
                              GSSAPI,
-                             PLAIN]
+                             PLAIN,
+                             SCRAM_SHA_256,
+                             SCRAM_SHA_256_PLUS]
 
 CLIENT_STRATEGIES = [SYNC,
                      SAFE_SYNC,
@@ -150,7 +153,7 @@ class Connection(object):
     :type client_strategy: can be one of SYNC, ASYNC, LDIF, RESTARTABLE, REUSABLE as specified in ldap3
     :param auto_referrals: specify if the connection object must automatically follow referrals
     :type auto_referrals: bool
-    :param sasl_mechanism: mechanism for SASL authentication, can be one of 'EXTERNAL', 'DIGEST-MD5', 'GSSAPI', 'PLAIN'
+    :param sasl_mechanism: mechanism for SASL authentication, can be one of 'EXTERNAL', 'DIGEST-MD5', 'GSSAPI', 'PLAIN', 'SCRAM-SHA-256', 'SCRAM-SHA-256-PLUS'
     :type sasl_mechanism: str
     :param sasl_credentials: credentials for SASL mechanism
     :type sasl_credentials: tuple
@@ -340,11 +343,20 @@ class Connection(object):
                 self.server_pool = None
                 self.server = server
 
-            if channel_binding == TLS_CHANNEL_BINDING and not (self.authentication == NTLM and self.server.ssl):
-                self.last_error = '"channel_binding" option only available for NTLM authentication over LDAPS'
-                if log_enabled(ERROR):
-                    log(ERROR, '%s for <%s>', self.last_error, self)
-                raise LDAPInvalidValueError(self.last_error)
+            if channel_binding == TLS_CHANNEL_BINDING:
+                if self.authentication == NTLM:
+                    channel_binding_available = self.server.ssl
+                elif self.authentication == SASL and self.sasl_mechanism in (SCRAM_SHA_256, SCRAM_SHA_256_PLUS):
+                    # TLS can also be established later with StartTLS, so only
+                    # reject when there is no way to get a TLS channel at all.
+                    channel_binding_available = bool(self.server.ssl or self.server.tls is not None or auto_bind == AUTO_BIND_TLS_BEFORE_BIND)
+                else:
+                    channel_binding_available = False
+                if not channel_binding_available:
+                    self.last_error = '"channel_binding" option only available for NTLM authentication over LDAPS or SCRAM authentication over TLS'
+                    if log_enabled(ERROR):
+                        log(ERROR, '%s for <%s>', self.last_error, self)
+                    raise LDAPInvalidValueError(self.last_error)
             self.channel_binding = channel_binding
 
             # if self.authentication == SIMPLE and self.user and self.check_names:
@@ -507,6 +519,26 @@ class Connection(object):
         r += '' if self.sasl_mechanism is None else ', sasl_mechanism={0.sasl_mechanism!r}'.format(self)
         if self.sasl_mechanism == DIGEST_MD5:
             r += '' if self.sasl_credentials is None else ", sasl_credentials=({0!r}, {1!r}, '{2}', {3!r})".format(self.sasl_credentials[0], self.sasl_credentials[1], '*' * len(self.sasl_credentials[2]), self.sasl_credentials[3])
+        elif self.sasl_mechanism in (SCRAM_SHA_256, SCRAM_SHA_256_PLUS) and self.sasl_credentials is not None:
+            if isinstance(self.sasl_credentials, dict):
+                credentials = dict(self.sasl_credentials)
+                for key in ('password', 'passwd'):
+                    if key in credentials and isinstance(credentials[key], (str, bytes)):
+                        credentials[key] = '*' * len(credentials[key])
+            else:
+                credentials = list(self.sasl_credentials)
+                if len(credentials) == 2:
+                    password_index = 1
+                elif len(credentials) == 3 and credentials[0] not in (None, ''):
+                    password_index = 1
+                elif len(credentials) >= 3:
+                    password_index = 2
+                else:
+                    password_index = None
+                if password_index is not None and isinstance(credentials[password_index], (str, bytes)):
+                    credentials[password_index] = '*' * len(credentials[password_index])
+                credentials = tuple(credentials)
+            r += ', sasl_credentials={0!r}'.format(credentials)
         else:
             r += '' if self.sasl_credentials is None else ', sasl_credentials={0.sasl_credentials!r}'.format(self)
         r += '' if self.check_names is None else ', check_names={0.check_names!r}'.format(self)
@@ -1377,6 +1409,10 @@ class Connection(object):
                         result = sasl_gssapi(self, controls)
                     elif self.sasl_mechanism == 'PLAIN':
                         result = sasl_plain(self, controls)
+                    elif self.sasl_mechanism == SCRAM_SHA_256:
+                        result = sasl_scram_sha256(self, controls)
+                    elif self.sasl_mechanism == SCRAM_SHA_256_PLUS:
+                        result = sasl_scram_sha256_plus(self, controls)
                 finally:
                     self.sasl_in_progress = False
 

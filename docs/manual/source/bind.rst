@@ -120,7 +120,8 @@ Please refer to the SSLTLS section for more information.
 SASL
 ----
 
-Three SASL mechanisms are currently implemented in the ldap3 library: EXTERNAL, DIGEST-MD5, GSSAPI (Kerberos, via the gssapi package) and PLAIN. DIGEST-MD5 is
+The SASL mechanisms currently implemented in the ldap3 library are EXTERNAL, DIGEST-MD5, GSSAPI (Kerberos, via the gssapi package), PLAIN,
+SCRAM-SHA-256 and SCRAM-SHA-256-PLUS. DIGEST-MD5 is
 implemented even if it is **deprecated** and moved to historic (RFC6331, July 2011) because it is **"insecure and unsuitable for use in protocols"**
 (as stated by the RFC).
 
@@ -176,6 +177,34 @@ LDAP encryption is a way to prevent eavesdropping, it is especially useful to se
 * When ``enable_protection`` is set to any other value or not set, LDAP requests are not signed.
 
 **Using DIGEST-MD5 is considered deprecated (RFC6331, July 2011) and should not be used.**
+
+SCRAM
+^^^^^
+
+SCRAM-SHA-256 is implemented as per RFC 5802 and RFC 7677. Pass the user name and password as ``sasl_credentials``::
+
+    from ldap3 import Server, Connection, SASL, SCRAM_SHA_256
+
+    c = Connection(server, authentication=SASL, sasl_mechanism=SCRAM_SHA_256,
+                   sasl_credentials=('username', 'password'))
+    c.bind()
+
+The server provides the salt and iteration count during the SASL negotiation; the client derives the salted password with
+PBKDF2-HMAC-SHA-256 and verifies the server signature in the final message. SCRAM also accepts the DIGEST-MD5 style
+``(realm, user, password, authzid)`` tuple, and falls back to the connection ``user`` and ``password`` when
+``sasl_credentials`` is not set.
+
+To bind the TLS server certificate into the SCRAM ``gs2`` header, use ``channel_binding=TLS_CHANNEL_BINDING`` over
+LDAPS or after StartTLS::
+
+    from ldap3 import Server, Connection, SASL, SCRAM_SHA_256, TLS_CHANNEL_BINDING
+
+    c = Connection(server, use_ssl=True, authentication=SASL, sasl_mechanism=SCRAM_SHA_256,
+                   sasl_credentials=('username', 'password'),
+                   channel_binding=TLS_CHANNEL_BINDING)
+
+The ``SCRAM-SHA-256-PLUS`` mechanism always uses ``tls-server-end-point`` channel binding. Requesting channel
+binding on a connection that is not protected by TLS is rejected.
 
 
 .. _sasl-kerberos:

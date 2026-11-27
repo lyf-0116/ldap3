@@ -1,4 +1,5 @@
 # 2.10.2rc4 . 2026.04.18
+    - added SCRAM-SHA-256 and SCRAM-SHA-256-PLUS SASL authentication with TLS channel binding
     - fixed IndexError in auto_range search when response has no ranged attributes
     - fixed TypeError in format_ad_timedelta with malformed AD timestamps
     - Allow empty base for mocks
